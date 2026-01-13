@@ -1,0 +1,8 @@
+terraform/terraform.tfstate
+ansible/inventory.ini
+terraform/.terraform
+terraform/terraform.tfstate.backup
+terraform/terraform_logs.txt
+terraform/.terraform*
+terraform/.terraform.lock.hcl
+.DS_Store

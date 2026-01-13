@@ -1,0 +1,232 @@
+- name: Setup Honeypot
+  hosts: all
+  become: yes
+
+  vars:
+    cowrie_user: cowrie
+    cowrie_home: /opt/cowrie
+    cowrie_repo: https://github.com/cowrie/cowrie.git
+    cowrie_venv: "{{ cowrie_home }}/cowrie-env"
+    cowrie_service: /etc/systemd/system/cowrie.service
+    glastopf_dir: /opt/glastopf
+    glastopf_compose: /opt/glastopf/docker-compose.yml
+
+  tasks:
+    - name: Update apt cache
+      apt:
+        update_cache: yes
+
+    - name: Upgrade all packages
+      apt:
+        upgrade: dist
+      tags: upgrade
+
+    - name: Install dependencies
+      apt:
+        pkg:
+          - git
+          - python3-venv
+          - python3-pip
+          - build-essential
+          - libssl-dev
+          - libpython3-dev
+          - libffi-dev
+          - virtualenv
+          - docker.io
+          - docker-compose
+          - docker-compose-plugin
+          - jq
+          - curl
+          - ca-certificates
+          - apt-transport-https
+          - ufw
+        state: present
+
+    - name: Allow Cowrie on 22
+      ufw:
+        rule: allow
+        port: 22
+        proto: tcp
+
+    - name: Allow Glastopf on 80
+      ufw:
+        rule: allow
+        port: 80
+        proto: tcp
+
+    - name: Enable firewall
+      ufw:
+        state: enabled
+      register: ufw_enabled
+      ignore_errors: yes
+
+    - name: Ensure cowrie user
+      user:
+        name: "{{ cowrie_user }}"
+        password: "!"
+        shell: /bin/bash
+        create_home: no
+        system: no
+
+    - name: Ensure cowrie directory exists
+      file:
+        path: "{{ cowrie_home }}"
+        state: directory
+        owner: "{{ cowrie_user }}"
+        group: "{{ cowrie_user }}"
+        mode: "0755"
+
+    - name: Clone or update Cowrie repository
+      git:
+        repo: "{{ cowrie_repo }}"
+        dest: "{{ cowrie_home }}/src"
+        version: HEAD
+        force: no
+        update: yes
+        accept_hostkey: yes
+      become_user: "{{ cowrie_user }}"
+
+    - name: Create Python virtualenv for Cowrie
+      command: python3 -m venv "{{ cowrie_venv }}"
+      args:
+        creates: "{{ cowrie_venv }}/bin/activate"
+      become_user: "{{ cowrie_user }}"
+
+    - name: Upgrade pip inside virtualenv
+      pip:
+        virtualenv: "{{ cowrie_venv }}"
+        name: pip
+        state: latest
+      become_user: "{{ cowrie_user }}"
+
+    - name: Install Cowrie requirements
+      pip:
+        requirements: "{{ cowrie_home }}/src/requirements.txt"
+        virtualenv: "{{ cowrie_venv }}"
+        virtualenv_site_packages: no
+      become_user: "{{ cowrie_user }}"
+      when: "'requirements.txt' in lookup('fileglob', cowrie_home+'/src/*', errors='ignore')"
+
+    - name: Copy minimal cowrie.cfg
+      copy:
+        dest: "{{ cowrie_home }}/etc/cowrie.cfg"
+        owner: "{{ cowrie_user }}"
+        group: "{{ cowrie_user }}"
+        mode: "0644"
+        content: |
+          [ssh]
+          enabled = true
+          listen_port = 22222
+          hostname = honeypot
+
+          [output_json]
+          output_json = true
+
+          [output_file]
+          enabled = true
+          logfile = {{ cowrie_home }}/var/log/cowrie/cowrie.json
+
+    - name: Ensure cowrie log directory exists
+      file:
+        path: "{{ cowrie_home }}/var/log/cowrie"
+        state: directory
+        owner: "{{ cowrie_user }}"
+        group: "{{ cowrie_user }}"
+        mode: "0755"
+
+    - name: Create systemd service for Cowrie
+      copy:
+        dest: "{{ cowrie_service }}"
+        owner: root
+        group: root
+        mode: "0644"
+        content: |
+          [Unit]
+          Description=Cowrie SSH Honeypot
+          After=network.target
+
+          [Service]
+          Type=simple
+          User={{ cowrie_user }}
+          WorkingDirectory={{ cowrie_home }}/src
+          ExecStart={{ cowrie_venv }}/bin/python3 {{ cowrie_home }}/src/bin/cowrie start
+          ExecStop={{ cowrie_venv }}/bin/python3 {{ cowrie_home }}/src/bin/cowrie stop
+          Restart=on-failure
+          LimitNOFILE=65536
+
+          [Install]
+          WantedBy=multi-user.target
+      notify:
+        - daemon-reload
+        - Start cowrie
+
+    - name: Ensure docker service
+      systemd:
+        name: docker
+        state: started
+        enabled: yes
+
+    - name: Ensure current user is in docker group
+      user:
+        name: "{{ ansible_user_id }}"
+        groups: docker
+        append: yes
+      when: ansible_user_id is defined
+
+    - name: Create Glastopf directory
+      file:
+        path: "{{ glastopf_dir }}"
+        state: directory
+        owner: "{{ ansible_user_id | default('root') }}"
+        group: "{{ ansible_user_id | default('root') }}"
+        mode: "0755"
+
+    - name: Write docker-compose.yml for Glastopf
+      copy:
+        dest: "{{ glastopf_compose }}"
+        owner: "{{ ansible_user_id | default('root') }}"
+        group: "{{ ansible_user_id | default('root') }}"
+        mode: "0644"
+        content: |
+          services:
+            glastopf:
+              image: glastopf/glastopf:latest
+              container_name: glastopf
+              restart: always
+              ports:
+                - "80:80"
+              volumes:
+                - ./glastopf-data:/data
+
+    - name: Start Glastopf
+      shell: |
+        docker compose -f {{ glastopf_compose }} up -d
+      args:
+        chdir: "{{ glastopf_dir }}"
+      register: glastopf_up
+      changed_when: "'Creating' in glastopf_up.stdout or 'Starting' in glastopf_up.stdout or glastopf_up.rc == 0"
+      failed_when: glastopf_up.rc not in [0,1]
+      environment:
+        COMPOSE_HTTP_TIMEOUT: "200"
+
+    - name: Start cowrie
+      systemd:
+        name: cowrie
+        state: started
+        enabled: yes
+
+    - name: Reload cowrie
+      systemd:
+        name: cowrie
+        state: restarted
+
+  handlers:
+    - name: daemon-reload
+      systemd:
+        daemon_reload: yes
+
+    - name: Start cowrie
+      systemd:
+        name: cowrie
+        state: started
+        enabled: yes
