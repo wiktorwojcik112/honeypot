@@ -48,6 +48,12 @@
         port: 22
         proto: tcp
 
+    - name: Allow management SSH on 22222
+      ufw:
+        rule: allow
+        port: 22222
+        proto: tcp
+
     - name: Allow Glastopf on 80
       ufw:
         rule: allow
@@ -116,7 +122,7 @@
         content: |
           [ssh]
           enabled = true
-          listen_port = 22222
+          listen_port = 22
           hostname = honeypot
 
           [output_json]
