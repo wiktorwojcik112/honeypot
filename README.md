@@ -76,13 +76,11 @@ The Terraform configuration creates:
 1. **VPC Network** - Custom network named "honeypot-network"
 2. **Subnet** - 10.0.1.0/24 in us-west1 region
 3. **Firewall Rules** - Opens necessary ports:
-   - **22** - Management SSH access
+   - **22** - SSH honeypot (Cowrie)
    - **80** - HTTP for Glastopf honeypot
-   - **22222** - SSH honeypot (Cowrie)
+   - **22222** - SSH for management
 4. **Compute Instance** - e2-micro VM with Ubuntu 22.04 LTS
    - 30GB boot disk
-   - Custom SSH configuration (port 22222)
-   - Docker pre-installed via startup script
 
 ### Configuration (Ansible)
 
